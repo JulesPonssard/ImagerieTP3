@@ -19,6 +19,31 @@ def charger_volume(chemin):
     return nib.as_closest_canonical(nib.load(chemin)).get_fdata()
 
 
+# On sépare les étiquettes en masques 0 et 1 pour charger chaque région comme une ROI
+# On garde la grille native et l'affine pour les superposer à la moyenne brute
+def exporter_rois_mibrain(resultats):
+    image = nib.load(resultats / "regions.nii.gz")
+    regions = image.get_fdata()
+    dossier = resultats / "rois_mibrain"
+    dossier.mkdir(parents=True, exist_ok=True)
+    chemins = []
+    for etiquette in np.unique(regions[regions > 0]).astype(int):
+        masque = (regions == etiquette).astype(np.uint8)
+        entete = image.header.copy()
+        entete.set_data_dtype(np.uint8)
+        entete.set_intent("none")
+        entete.set_slope_inter(1, 0)
+        chemin = dossier / f"region_{etiquette:02d}.nii.gz"
+        nib.save(nib.Nifti1Image(masque, image.affine, entete), chemin)
+        chemins.append(chemin)
+        print(f"ROI à ouvrir dans MI-Brain : {chemin}")
+    (dossier / "liste_rois.txt").write_text(
+        "\n".join(chemin.name for chemin in chemins), encoding="utf-8"
+    )
+    if not chemins:
+        print("Aucune région positive à exporter")
+
+
 # On respecte la taille réelle des voxels pour ne pas écraser les coupes
 def afficher_coupe(axe, volume, dimension, indice, zooms, **options):
     directions = [i for i in range(3) if i != dimension]
@@ -58,6 +83,7 @@ def tracer_pretraitement_temporel(courbes, resultats):
 # On montre le prétraitement et les régions sur les coupes qui contiennent le plus de voxels retenus
 # Les figures restent dans l'espace IRMf et la vue 3D demandée se fait dans MI-Brain
 def generer_figures(resultats):
+    exporter_rois_mibrain(resultats)
     reference = nib.as_closest_canonical(nib.load(resultats / "moyenne_brute.nii.gz"))
     zooms = reference.header.get_zooms()[:3]
     brute = charger_volume(resultats / "moyenne_brute.nii.gz")
@@ -145,8 +171,12 @@ def generer_figures(resultats):
 def main():
     parser = argparse.ArgumentParser(description="Figures de la question 1 du TP3")
     parser.add_argument("resultats", type=Path, help="Dossier des résultats de main")
+    parser.add_argument("--rois-seulement", action="store_true", help="Exporter uniquement les masques individuels pour MI-Brain")
     args = parser.parse_args()
-    generer_figures(args.resultats)
+    if args.rois_seulement:
+        exporter_rois_mibrain(args.resultats)
+    else:
+        generer_figures(args.resultats)
 
 
 if __name__ == "__main__":

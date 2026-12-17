@@ -65,6 +65,18 @@ Images obtenues :
 - `regions_detail.png` : chaque région montrée dans les trois plans, s'il existe au moins une région
 - `courbes_regions.png` : signaux régionaux comparés au modèle
 
+Pour MI-Brain, le script exporte aussi chaque région en masque binaire dans `rois_mibrain/`
+Si `regions.nii.gz` apparaît dans « Anatomies », utiliser ces masques individuels pour les ROIs
+Pour produire uniquement ces fichiers, sans refaire les calculs ni les figures :
+
+```powershell
+python imrf_graphique.py resultats_irmf_verifies --rois-seulement
+```
+
+Garder `moyenne_brute.nii.gz` comme fond anatomique, masquer le grand masque cérébral rouge et ouvrir les fichiers `region_01.nii.gz`, etc., indiqués dans le terminal
+`rois_mibrain/liste_rois.txt` donne la liste de l'export actuel : si le nombre de régions a changé, ne pas charger d'anciens fichiers absents de cette liste
+Ces fichiers contiennent la même segmentation, avec une région par fichier ; ils ne corrigent pas le foyer extracérébral suspect
+
 **Contrôle nécessaire du masque** : sur les sorties initiales, la région 1 paraît extracérébrale, à l'avant et en bas de la tête
 Elle ne doit pas recevoir un nom de région cérébrale sans vérification
 Ouvrir `moyenne_brute.nii.gz`, `masque.nii.gz` et `regions.nii.gz` dans un éditeur de segmentation, corriger le masque en retirant les tissus hors cerveau et enregistrer un masque binaire, par exemple `masques/masque_irmf.nii.gz`
