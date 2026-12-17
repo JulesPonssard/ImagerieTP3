@@ -1,5 +1,4 @@
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -14,6 +13,7 @@ def parser_arguments_irmf():
     parser.add_argument("--taille-min", type=int, default=20, help="Nombre minimal de voxels par région")
     parser.add_argument("--nb-regions", type=int, default=5, help="Nombre maximal de régions conservées")
     parser.add_argument("--noms", nargs="+", help="Noms des régions dans l'ordre de corrélation moyenne décroissante")
+    parser.add_argument("--masque", type=Path, help="Masque cérébral vérifié sur la grille IRMf")
     return parser.parse_args(sys.argv[2:])
 
 
@@ -35,6 +35,7 @@ def parser_arguments():
     parser.add_argument("--pas_mm", type=float, default=0.5, help="Taille d'un pas en mm")
     parser.add_argument("--max_etapes", type=int, default=300, help="Nombre max de pas par direction")
     parser.add_argument("--longueur_min", type=float, default=20.0, help="Longueur minimale des fibres en mm")
+    parser.add_argument("--masque", type=Path, help="Masque cérébral vérifié sur la grille IRMd")
     return parser.parse_args()
 
 
@@ -50,37 +51,7 @@ def main():
 
     args = parser_arguments()
 
-    data, affine, zooms, ref_3d, bvecs, bvals = irmd.charger_dmri(args.dmri, args.grad)
-    mask = irmd.creer_masque_cerveau(data, bvals)
-
-    tenseurs = irmd.estimer_tenseurs_ols(data, bvecs, bvals, mask)
-    tenseurs_fmt = irmd.formater_tenseurs(tenseurs, fmt=args.format_tenseur)
-    irmd.sauvegarder_nifti(tenseurs_fmt, affine, os.path.join(args.out_dir, "tenseurs.nii.gz"))
-
-    peaks, fa, adc, rgb = irmd.calculer_parametres_dti(tenseurs, mask)
-    irmd.sauvegarder_nifti(peaks, affine, os.path.join(args.out_dir, "peaks.nii.gz"))
-    irmd.sauvegarder_nifti(fa, affine, os.path.join(args.out_dir, "fa.nii.gz"))
-    irmd.sauvegarder_nifti(adc, affine, os.path.join(args.out_dir, "adc.nii.gz"))
-    irmd.sauvegarder_nifti(rgb, affine, os.path.join(args.out_dir, "rgb.nii.gz"))
-
-    print(f"FA moyenne (cerveau) : {fa[mask].mean():.4f} | max : {fa[mask].max():.4f}")
-    print(f"ADC moyenne (cerveau) : {adc[mask].mean():.6f} mm^2/s")
-
-    streamlines = irmd.tractographie_deterministe(
-        peaks,
-        fa,
-        zooms,
-        n_seeds=args.n_seeds,
-        seuil_fa=args.seuil_fa,
-        angle_max=args.angle_max,
-        pas_mm=args.pas_mm,
-        max_etapes=args.max_etapes,
-        longueur_min_mm=args.longueur_min,
-    )
-    print(f"Nombre de streamlines conservees : {len(streamlines)}")
-
-    chemin_trk = os.path.join(args.out_dir, "tractogramme.trk")
-    irmd.sauvegarder_tractogramme(streamlines, ref_3d, chemin_trk)
+    irmd.analyser_irmd(**vars(args))
 
 
 if __name__ == "__main__":

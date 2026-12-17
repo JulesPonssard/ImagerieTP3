@@ -128,7 +128,7 @@ def decrire_regions(regions, correlations, signaux, ideal, masque, image, noms):
 
 # On enchaîne la question 1 avec un lissage de 5 mm et un seuil de 0,5 par défaut
 # Les mouvements sont déjà corrigés et ideal contient déjà la convolution avec la HRF
-def analyser_irmf(fmri, ideal, sortie, fwhm=5.0, seuil=0.5, taille_min=20, nb_regions=5, noms=None):
+def analyser_irmf(fmri, ideal, sortie, fwhm=5.0, seuil=0.5, taille_min=20, nb_regions=5, noms=None, masque=None):
     if not np.isfinite(fwhm) or fwhm < 0 or not 0 < seuil <= 1:
         raise ValueError("La FWHM doit être positive ou nulle et le seuil dans ]0, 1]")
     if taille_min < 1 or nb_regions < 1:
@@ -143,7 +143,19 @@ def analyser_irmf(fmri, ideal, sortie, fwhm=5.0, seuil=0.5, taille_min=20, nb_re
     if not np.isfinite(donnees).all() or not np.isfinite(signal_ideal).all():
         raise ValueError("Les données contiennent des valeurs non finies")
     moyenne = donnees.mean(axis=-1)
-    masque = creer_masque(moyenne)
+    chemin_masque = masque
+    if chemin_masque is None:
+        masque = creer_masque(moyenne)
+    else:
+        image_masque = nib.load(chemin_masque)
+        if image_masque.shape != image.shape[:3] or not np.allclose(image_masque.affine, image.affine):
+            raise ValueError("Le masque doit avoir la même grille et la même affine que l'IRMf")
+        valeurs_masque = image_masque.get_fdata()
+        if not np.isfinite(valeurs_masque).all():
+            raise ValueError("Le masque contient des valeurs non finies")
+        masque = valeurs_masque > 0
+        if not masque.any():
+            raise ValueError("Le masque fourni est vide")
     lissees = lisser_spatialement(donnees, masque, image.header.get_zooms()[:3], fwhm)
     correlations, signaux, ideal_corrige = calculer_correlations(lissees, signal_ideal, masque)
     regions, nombre = segmenter_regions(correlations, masque, seuil, taille_min, nb_regions)
@@ -172,12 +184,17 @@ def analyser_irmf(fmri, ideal, sortie, fwhm=5.0, seuil=0.5, taille_min=20, nb_re
     np.savez_compressed(
         sortie / "courbes.npz", ideal=ideal_corrige, signaux=courbes,
         noms=np.asarray(noms_regions, dtype=str),
+        ideal_brut=signal_ideal,
+        signal_brut_moyen=donnees[masque].mean(axis=0),
+        signal_lisse_moyen=lissees[masque].mean(axis=0),
+        signal_corrige_moyen=signaux.mean(axis=1),
     )
     parametres = {
         "fmri": str(fmri), "ideal": str(ideal), "nombre_instants": signal_ideal.size,
         "fwhm_mm": fwhm, "seuil_correlation": seuil, "taille_min_voxels": taille_min,
+        "masque_fourni": str(chemin_masque) if chemin_masque is not None else None,
         "nombre_max_regions": nb_regions, "nombre_regions": nombre,
-        "masque": "20 % du percentile 98 des intensités moyennes positives, morphologie et plus grande composante",
+        "masque": "Masque externe" if chemin_masque is not None else "20 % du percentile 98 des intensités moyennes positives, morphologie et plus grande composante",
         "derive": "Retrait de la constante et de la tendance linéaire des données et du signal idéal",
         "segmentation": "Corrélations positives, connexité 26, classement par corrélation moyenne",
         "interpretation": "Segmentation exploratoire, sans test statistique ni correction des comparaisons multiples",
