@@ -39,8 +39,27 @@ def parser_arguments():
     return parser.parse_args()
 
 
-# On lance la question 1 avec irmf ou le traitement de diffusion avec ses arguments habituels
+# On récupère les résultats précédents pour les fusionner dans l'espace de diffusion
+def parser_arguments_fusion():
+    parser = argparse.ArgumentParser(description="TP3 - Question 3 : fusion multimodale")
+    parser.add_argument("t1", type=Path)
+    parser.add_argument("irmf", type=Path, help="Dossier des résultats de la question 1")
+    parser.add_argument("irmd", type=Path, help="Dossier des résultats de la question 2")
+    parser.add_argument("sortie", type=Path)
+    parser.add_argument("--iterations", type=int, default=200)
+    parser.add_argument("--pas-mm", type=float, default=0.5, help="Pas maximal pour tester les passages dans les régions")
+    parser.add_argument("--exclure", type=int, nargs="*", default=[], help="Labels à exclure après vérification anatomique")
+    return parser.parse_args(sys.argv[2:])
+
+
+# On choisit la question sans changer les commandes déjà utilisées
 def main():
+    if sys.argv[1:2] == ["fusion"]:
+        from fusion import analyser_fusion
+
+        analyser_fusion(**vars(parser_arguments_fusion()))
+        return
+
     if sys.argv[1:2] == ["irmf"]:
         from irmf import analyser_irmf
 

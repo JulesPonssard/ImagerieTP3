@@ -1,0 +1,545 @@
+% !TeX program = xelatex
+\documentclass[11pt,a4paper]{article}
+\usepackage{fontspec}
+\setmainfont{Arial}
+\setsansfont{Arial}
+\usepackage[french]{babel}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{placeins}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!60!black,citecolor=blue!50!black}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{2em}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,columns=fullflexible,keepspaces=true,frame=single,showstringspaces=false}
+\newcommand{\figurefichier}[4]{
+  \begin{figure}[htbp]
+  \centering
+  \includegraphics[width=#2\linewidth,height=0.68\textheight,keepaspectratio]{#1}
+  \caption{#3}
+  \label{#4}
+  \end{figure}
+}
+
+\title{IMN530 -- TP3\\IRM fonctionnelle et IRM de diffusion\\\large Rapport des questions 1, 2 et 3}
+\date{Décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Nous analysons les régions corrélées à une tâche visuospatiale en IRMf et reconstruisons des trajectoires à partir de la diffusion, avec des calculs principalement matriciels. Les résultats révisés comprennent cinq composantes fonctionnelles et \(53\,643\) trajectoires. Après recalage sur la grille de diffusion, six paires de régions sont traversées par au moins une trajectoire; le critère des extrémités n'en retient qu'une. Un foyer extracérébral, les limites du recalage rigide et celles du modèle tensoriel restreignent l'interprétation anatomique.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Données et organisation du travail}
+
+\subsection{Données fournies}
+
+Nous suivons le sujet \texttt{TP3\_Emmanuelle (1).pdf}. Le sujet indique que les mouvements ont déjà été corrigés pour les données utilisées. Nous ne faisons donc pas un deuxième recalage temporel. Le signal de tâche fourni est déjà convolué avec la réponse hémodynamique, nous l'utilisons directement, sans nouvelle convolution.
+
+Les dimensions suivantes ont été lues dans les en-têtes des fichiers existants.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{llll}
+\toprule
+Donnée & Grille spatiale & Voxel en mm & Acquisition \\
+\midrule
+IRMf & \(64\times64\times50\) & \(3{,}75\times3{,}75\times3\) & 85 volumes \\
+IRMd & \(128\times128\times60\) & \(2\times2\times2{,}6\) & 65 volumes \\
+T1 & \(256\times256\times176\) & \(1\times1\times1\) & 1 volume \\
+\bottomrule
+\end{tabular}
+\caption{Dimensions des données. La T1 est disponible, mais son recalage avec l'IRMf relève de la question 3.}
+\end{table}
+
+Le temps de répétition de l'IRMf vaut \(3{,}864\) s. Les figures temporelles présentent les 85 acquisitions par leur indice, de 0 à 84.
+
+Le fichier de gradients contient 65 lignes et quatre colonnes. Il comprend un volume avec \(b=0\) et 64 directions à \(b=1000\) s/mm\(^2\). Les trois premières colonnes donnent les directions, et la quatrième donne la pondération en diffusion. Les directions non nulles sont normalisées avant l'ajustement.
+
+\subsection{Repères et fichiers}
+
+Les grilles IRMf et IRMd sont orientées respectivement LAS et RAS. L'affine NIfTI relie les indices aux coordonnées physiques natives, qui ne sont pas des coordonnées MNI : elles ne permettent pas d'attribuer directement un nom à partir d'un atlas.
+
+Les figures révisées utilisent une orientation canonique et respectent les tailles physiques des voxels. Cela corrige notamment l'écrasement des coupes de diffusion initiales lié aux voxels de \(2\times2\times2{,}6\) mm.
+
+Le fichier \texttt{main.py} gère les arguments et appelle les traitements. Les fonctions de calcul sont dans \texttt{irmf.py} et \texttt{irmd.py}. Les figures sont produites séparément par \texttt{imrf\_graphique.py} et \texttt{imrd\_graphique.py}. Cette séparation permet de modifier une figure sans refaire toute la reconstruction.
+
+\section{Question 1 -- IRM fonctionnelle}
+
+\subsection{Prétraitement spatial}
+
+\subsubsection{Construction et contrôle du masque}
+
+Nous commençons par calculer la moyenne temporelle de l'IRMf. Un masque automatique conserve les voxels dont l'intensité dépasse 20\,\% du percentile 98 des intensités moyennes strictement positives. Une ouverture et une fermeture morphologiques éliminent une partie des petits éléments. Nous gardons ensuite la plus grande composante connexe et remplissons ses trous.
+
+Ce masque rapide est indépendant de la tâche, mais peut conserver des tissus hors cerveau. Son contrôle doit donc porter sur les trois plans.
+
+La coupe centrale de la figure~\ref{fig:pretraitement-initial} paraît correcte, mais un foyer antérieur inférieur suspect apparaît dans la figure~\ref{fig:regions-initiales}. L'option \texttt{--masque} permet de fournir un masque corrigé, binaire et sur la même grille que l'IRMf.
+
+\figurefichier{rapport/figures_initiales/pretraitement.png}{1}{Contrôle spatial initial : moyenne temporelle brute, masque automatique et moyenne lissée. Une coupe centrale ne permet pas de vérifier les limites du masque sur toute la tête.}{fig:pretraitement-initial}
+
+\subsubsection{Lissage spatial}
+
+Nous appliquons un filtre gaussien de largeur à mi-hauteur FWHM égale à 5 mm. Pour convertir ce réglage en écart-type, nous utilisons
+\[
+\sigma_{\mathrm{mm}}=\frac{\mathrm{FWHM}}{\sqrt{8\ln 2}},
+\qquad
+\sigma_i=\frac{\sigma_{\mathrm{mm}}}{\Delta_i},
+\]
+où \(\Delta_i\) est la taille du voxel selon l'axe \(i\). Ici, \(\sigma_{\mathrm{mm}}\simeq2{,}12\) mm, soit environ \((0{,}57;0{,}57;0{,}71)\) voxel. Le dernier axe, qui correspond au temps, reçoit un sigma nul : nous ne mélangeons pas les acquisitions temporelles.
+
+Le lissage réduit le bruit spatial, au prix d'une moindre précision pour séparer des foyers proches. La largeur de 5 mm reste modérée par rapport à la résolution des données.
+
+Pour limiter l'atténuation artificielle au bord du masque, le filtrage est normalisé par le masque lissé :
+\[
+I_{\mathrm{lissé}}=\frac{G_\sigma*(M I)}{G_\sigma*M}.
+\]
+Les voxels hors masque sont ensuite remis à zéro. Cette normalisation corrige l'effet du fond nul sur la moyenne locale, mais elle ne corrige pas une mauvaise délimitation du cerveau.
+
+\subsection{Prétraitement temporel et corrélation matricielle}
+
+Nous plaçons les signaux dans une matrice \(Y\in\mathbb{R}^{T\times V}\), avec \(T=85\) instants et \(V\) voxels du masque. Chaque colonne correspond à un signal temporel. Le vecteur idéal est noté \(s\in\mathbb{R}^T\).
+
+Les intensités peuvent contenir une moyenne élevée et une dérive lente. Nous retirons une constante et une tendance linéaire en utilisant la matrice
+\[
+C=\begin{bmatrix}1&t_1\\ \vdots&\vdots\\1&t_T\end{bmatrix},
+\qquad t_j\in[-1,1].
+\]
+Une décomposition QR fournit une base orthonormée \(Q\) de ces deux tendances. La correction s'écrit
+\[
+Y_c=Y-Q(Q^\top Y),\qquad s_c=s-Q(Q^\top s).
+\]
+Nous appliquons la même correction au modèle et aux données pour comparer des signaux traités de la même manière. Le code utilise ces produits matriciels sans construire une grande matrice de projection \(T\times T\), et sans boucle sur tous les voxels.
+
+Le retrait d'une tendance linéaire ne corrige pas tous les effets physiologiques. Aucune correction cardiaque, respiratoire ou du décalage temporel entre coupes n'est appliquée.
+
+La corrélation de Pearson entre le modèle corrigé et un voxel \(v\) devient
+\[
+r_v=\frac{s_c^\top Y_{c,v}}{\lVert s_c\rVert_2\,\lVert Y_{c,v}\rVert_2}.
+\]
+Le produit \texttt{ideal\_corrige @ signaux} calcule tous les numérateurs simultanément. Les signaux constants reçoivent une corrélation nulle pour éviter les divisions par zéro.
+
+\figurefichier{resultats_irmf_verifies/pretraitement_temporel.png}{0.95}{Contrôle temporel de la version révisée : signal moyen avant correction, tendance retirée, signal résiduel et modèle de tâche. Le signal moyen de tout le masque sert au contrôle du traitement, pas à la localisation d'une région.}{fig:temporel}
+
+\subsection{Segmentation des régions les mieux corrélées}
+
+La sélection initiale repose sur les réglages suivants.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{ll}
+\toprule
+Paramètre & Valeur \\
+\midrule
+Corrélation minimale & \(r\geq0{,}5\) \\
+Voisinage des composantes & 26 voisins en 3D \\
+Taille minimale & 20 voxels \\
+Nombre maximal de régions & 5 \\
+Classement & Corrélation moyenne décroissante \\
+\bottomrule
+\end{tabular}
+\caption{Paramètres enregistrés dans le fichier initial \texttt{parametres.json}.}
+\end{table}
+
+Nous retenons les corrélations positives. La connexité 26 relie les voxels par leurs faces, arêtes ou sommets, ce qui peut aussi réunir deux zones par un contact diagonal.
+
+Le minimum de 20 voxels, soit \(843{,}75\) mm\(^3\), élimine les petits îlots mais peut écarter de petites régions réelles. Le classement par corrélation moyenne privilégie une réponse collective plutôt qu'un pic isolé.
+
+La limite de cinq régions sert à la présentation. Le seuil de 0,5 reste exploratoire : sans modèle du bruit temporel ni correction des comparaisons multiples, il ne constitue pas un seuil de significativité.
+
+\subsection{Résultats initiaux et interprétation}
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{rrrrrr}
+\toprule
+Région & Voxels & Volume (mm\(^3\)) & \(\overline r\) & \(r_{\max}\) & \(r_{\mathrm{signal\ moyen}}\) \\
+\midrule
+1 & 102 & 4303,1 & 0,610 & 0,743 & 0,765 \\
+2 & 40 & 1687,5 & 0,593 & 0,740 & 0,728 \\
+3 & 55 & 2320,3 & 0,590 & 0,780 & 0,756 \\
+4 & 72 & 3037,5 & 0,586 & 0,717 & 0,745 \\
+5 & 34 & 1434,4 & 0,580 & 0,711 & 0,747 \\
+\bottomrule
+\end{tabular}
+\caption{Mesures des cinq régions initiales, avant correction du masque. Les trois premières mesures proviennent du TSV, la dernière colonne est calculée à partir des courbes moyennes déjà enregistrées. Ce tableau ne valide pas la nature cérébrale de chaque composante.}
+\label{tab:regions}
+\end{table}
+
+Les cinq régions initiales totalisent 303 voxels, soit \(12{,}78\) cm\(^3\), en incluant le foyer suspect. Leurs corrélations moyennes vont de 0,580 à 0,610. La région 3 possède le maximum le plus élevé, mais la région 1 arrive en tête pour la moyenne.
+
+\figurefichier{rapport/figures_initiales/regions_2d.png}{1}{Régions initiales superposées à la moyenne IRMf. La composante bleue située en avant et en bas sur la coupe sagittale paraît extracérébrale. Cette image motive un contrôle du masque, elle ne constitue pas une validation de toutes les régions.}{fig:regions-initiales}
+
+\begin{table}[htbp]
+\small
+\centering
+\begin{tabularx}{\linewidth}{r l X}
+\toprule
+Région & Centre natif \((x,y,z)\), mm & Étiquette descriptive provisoire et réserve \\
+\midrule
+1 & \((40{,}4;93{,}5;9{,}8)\) & Foyer antérieur inférieur droit, suspect extracérébral, à exclure si le contrôle anatomique le confirme \\
+2 & \((25{,}2;-15{,}5;38{,}0)\) & Foyer profond droit, structure exacte non identifiée sur les seules coupes disponibles \\
+3 & \((43{,}3;-47{,}5;49{,}2)\) & Foyer postérieur supérieur droit, localisation pariétale possible à vérifier \\
+4 & \((-25{,}0;-45{,}5;52{,}5)\) & Foyer postérieur supérieur gauche, rapprochement possible avec la région 3, sans preuve de symétrie stricte \\
+5 & \((-7{,}8;-16{,}0;39{,}6)\) & Foyer paramédian gauche, localisation anatomique précise à vérifier \\
+\bottomrule
+\end{tabularx}
+\caption{Repérage descriptif fondé sur les coordonnées natives et les figures disponibles. Les coordonnées ne sont pas des coordonnées d'atlas; les étiquettes restent descriptives et ne désignent pas des structures anatomiques précises.}
+\end{table}
+
+La région 1 a la meilleure corrélation moyenne, mais sa position paraît extracérébrale. Une forte corrélation peut aussi provenir d'un artefact ou de tissus non cérébraux : elle ne suffit pas à établir une origine neuronale.
+
+Les foyers postérieurs supérieurs sont compatibles avec une tâche visuospatiale, sans permettre d'identifier un gyrus précis. Les foyers profonds et paramédians demandent aussi une vérification anatomique dans plusieurs plans.
+
+\figurefichier{rapport/figures_initiales/courbes_regions.png}{1}{Courbes moyennes initiales, centrées et réduites, comparées au modèle corrigé. La normalisation permet de comparer les formes mais masque les différences d'amplitude absolue.}{fig:courbes}
+
+Les courbes suivent globalement le modèle, avec des fluctuations supplémentaires. Le plateau irrégulier de la région 1 au quatrième bloc et la baisse finale de la région 4 peuvent refléter du bruit ou des variations physiologiques, sans cause identifiable ici.
+
+La corrélation du signal moyen dépasse la moyenne des corrélations voxel par voxel, notamment grâce à la réduction du bruit par moyennage spatial. Les régions étant sélectionnées sur ces mêmes données, cette comparaison ne constitue pas une validation indépendante.
+
+\subsection{Figures finales demandées et contrôle complémentaire}
+
+La planche détaillée montre trois coupes passant par le pic de chaque région. La carte et l'histogramme des corrélations complètent le contrôle du seuil.
+
+\figurefichier{resultats_irmf_verifies/regions_detail.png}{0.9}{Planche de contrôle de la nouvelle exécution : chaque région est montrée dans trois plans. Les lettres S, C et A indiquent les plans sagittal, coronal et axial.}{fig:regions-detail}
+\figurefichier{resultats_irmf_verifies/correlations.png}{0.95}{Carte et distribution des corrélations. La ligne verticale indique le seuil utilisé, elle ne représente pas un seuil de significativité.}{fig:distribution-r}
+\figurefichier{rapport/captures/capture_irmf3D.png}{0.9}{Capture IRMf fournie : régions colorées et coupes de référence dans la vue 3D. Certains foyers sont masqués par les plans, cette vue ne suffit pas à identifier toutes les régions ni à valider leur anatomie.}{fig:irmf3d}
+
+\figurefichier{rapport/captures/capture_mi_brain_irmf.png}{1}{Vue multiplanaire fournie des régions fonctionnelles. Les petites zones colorées sont visibles dans les coupes, tandis que le plan sagittal montre aussi les tissus antérieurs qui compliquent le masque. Les couleurs d'affichage ne constituent pas des noms anatomiques.}{fig:irmf-multiplan}
+
+Les étiquettes restent descriptives et ne constituent pas une identification anatomique. Le foyer antérieur inférieur persiste après la correction partielle du masque. La superposition sur la T1, présentée à la question 3, le situe en dehors du parenchyme cérébral; nous ne l'interprétons donc pas comme une activation cérébrale.
+
+\FloatBarrier
+\section{Question 2 -- IRM de diffusion}
+
+\subsection{Modèle tensoriel et estimation aux moindres carrés}
+
+Nous utilisons le modèle de diffusion gaussienne suivant :
+\[
+S_k=S_0\exp\!\left(-b_k\,\mathbf g_k^\top D\mathbf g_k\right),
+\qquad
+D=\begin{pmatrix}
+D_{xx}&D_{xy}&D_{xz}\\
+D_{xy}&D_{yy}&D_{yz}\\
+D_{xz}&D_{yz}&D_{zz}
+\end{pmatrix}.
+\]
+Le tenseur symétrique contient six coefficients indépendants. La direction \(\mathbf g_k\) est normalisée. Comme \(b_k\) est exprimé en s/mm\(^2\), les coefficients de \(D\) sont exprimés en mm\(^2\)/s, ce qui rend l'exposant sans unité.
+
+Nous passons au logarithme pour obtenir un modèle linéaire. Avec
+\[
+\mathbf x=(D_{xx},D_{yy},D_{zz},D_{xy},D_{xz},D_{yz},\ln S_0)^\top,
+\]
+une ligne de la matrice de conception est
+\[
+B_k=\left[
+b_kg_{kx}^2,\ b_kg_{ky}^2,\ b_kg_{kz}^2,
+\ 2b_kg_{kx}g_{ky},\ 2b_kg_{kx}g_{kz},\ 2b_kg_{ky}g_{kz},\ -1
+\right].
+\]
+Les facteurs 2 viennent des termes symétriques hors diagonale dans \(\mathbf g^\top D\mathbf g\). Avec \(y_k=-\ln S_k\), nous cherchons
+\[
+\widehat{\mathbf x}=\mathop{\mathrm{argmin}}_{\mathbf x}\lVert B\mathbf x-\mathbf y\rVert_2^2.
+\]
+Le volume b0 participe à l'estimation du terme \(\ln S_0\), car sa ligne de conception ne contient que le coefficient \(-1\) dans la dernière colonne.
+
+Nous utilisons la pseudo-inverse \(B^+\), calculée par \texttt{numpy.linalg.pinv}, plutôt que l'inversion explicite de \(B^\top B\), moins stable numériquement. Après contrôle du rang, tous les voxels sont estimés simultanément par
+\[
+\widehat X=B^+Y,
+\]
+où les colonnes de \(Y\) contiennent les signaux logarithmiques des voxels. Nous n'utilisons ni le modèle tensoriel ni l'algorithme de tracking de DIPY.
+
+Les signaux sont bornés à \(10^{-12}\) avant le logarithme pour éviter les valeurs non définies. Cela ne rend pas fiables les voxels sans signal. Les moindres carrés sur le logarithme restent une approximation du bruit, surtout à faible intensité.
+
+\subsection{Masque de diffusion et contrôle de l'estimation}
+
+Le masque initial était obtenu par un seuil égal à 10\,\% du percentile 95 des intensités positives du b0. Les figures initiales montrent des points périphériques et des tissus hors cerveau conservés. Le seuil seul est donc insuffisant comme extraction anatomique.
+
+Nous ajoutons une ouverture de deux itérations, conservons la plus grande composante, puis fermons le masque et remplissons les trous. Cette méthode peut retirer des structures fines ou conserver des tissus indésirables ; un masque externe peut la remplacer.
+
+Les nouvelles sorties incluent le b0, le masque, le masque candidat au seeding et une carte des tenseurs ayant au moins une valeur propre négative. Le masque de seeding correspond aux voxels dont la FA dépasse 0,2 dans le domaine traité. Cette règle donne un indicateur simple de matière blanche, mais ne constitue pas une segmentation tissulaire complète.
+
+\figurefichier{resultats_irmd_verifies/controle_irmd.png}{1}{Contrôle IRMd de la version révisée : b0, masque approché, domaine candidat au seeding et présence de valeurs propres négatives, dans les trois plans. Ces coupes donnent un aperçu du volume, sans remplacer une segmentation anatomique.}{fig:controle-dti}
+
+\subsection{Formats d'enregistrement et visualisation des tenseurs}
+
+Le tenseur est estimé en interne dans l'ordre \([D_{xx},D_{yy},D_{zz},D_{xy},D_{xz},D_{yz}]\). L'ordre de stockage dépend ensuite du logiciel utilisé, conformément au sujet.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Format & Dimensions & Ordre des coefficients \\
+\midrule
+MRtrix & \((x,y,z,6)\) & \(xx,yy,zz,xy,xz,yz\) \\
+FSL & \((x,y,z,6)\) & \(xx,xy,xz,yy,yz,zz\) \\
+DIPY & \((x,y,z,6)\) & \(xx,xy,yy,xz,yz,zz\) \\
+NIfTI tensoriel & \((x,y,z,1,6)\) & \(xx,xy,yy,xz,yz,zz\) \\
+\bottomrule
+\end{tabular}
+\caption{Ordres de stockage pris en charge. Le format utilisé doit être connu lors de la lecture.}
+\end{table}
+
+Pour le NIfTI tensoriel 5D, la version révisée indique également l'intention \texttt{symmetric matrix} et la dimension 3 de la matrice. Cette métadonnée fait partie de la convention NIfTI pour les matrices symétriques. Le choix MRtrix est conservé dans les commandes principales.
+
+Les glyphes doivent être allongés et localement cohérents dans les zones directionnelles, plus sphériques dans les zones isotropes. Leur inspection peut révéler une erreur d'ordre des coefficients ou de repère des gradients, même avec une FA plausible.
+
+La figure des six coefficients est un contrôle supplémentaire. Les coefficients hors diagonale peuvent être négatifs sans que le tenseur soit incorrect, ce sont les valeurs propres qui renseignent sur sa positivité.
+
+\figurefichier{resultats_irmd_verifies/coefficients_tenseurs.png}{0.85}{Six coefficients du tenseur. L'échelle commune permet de comparer les ordres de grandeur. Le signe d'un coefficient hors diagonale ne suffit pas à conclure à un tenseur non physique.}{fig:coefficients}
+\figurefichier{rapport/captures/irmd2.png}{0.85}{Glyphes des tenseurs affichés dans mrview sur le b0. Les ellipsoïdes centraux sont organisés, avec une bande rouge gauche--droite et des orientations vertes antéro-postérieures. Les glyphes plus arrondis et volumineux près des ventricules et des bords demandent une interprétation prudente.}{fig:glyphes}
+
+\subsection{Directions principales, FA, ADC et RGB}
+
+Nous reconstruisons la matrice symétrique \(D\), puis nous calculons ses valeurs et vecteurs propres :
+\[
+D=V\Lambda V^\top,\qquad \Lambda=\mathrm{diag}(\lambda_1,\lambda_2,\lambda_3).
+\]
+La fonction \texttt{eigh} renvoie les valeurs dans l'ordre croissant. Le dernier vecteur propre est donc associé à la plus grande valeur propre et fournit le peak. Un vecteur et son opposé décrivent le même axe de diffusion : le signe n'a pas de sens anatomique absolu.
+
+La carte appelée ADC dans notre code correspond à la diffusivité moyenne tensorielle :
+\[
+\mathrm{ADC}=\mathrm{MD}=\frac{\lambda_1+\lambda_2+\lambda_3}{3}.
+\]
+Elle est exprimée en \textbf{mm\(^2\)/s}. Nous la distinguons d'une diffusivité apparente mesurée dans une seule direction. La FA mesure la dispersion relative des valeurs propres :
+\[
+\mathrm{FA}=\sqrt{\frac{3}{2}\,
+\frac{\sum_{i=1}^3(\lambda_i-\overline\lambda)^2}{\sum_{i=1}^3\lambda_i^2}}.
+\]
+Elle est \textbf{sans unité}, nulle pour trois valeurs propres égales et proche de un lorsqu'une direction domine. Elle décrit l'anisotropie, sans mesurer directement le nombre d'axones. Plusieurs orientations dans un voxel peuvent notamment la diminuer.
+
+Les valeurs propres négatives sont remplacées par zéro pour calculer les indicateurs, tandis que les tenseurs bruts sauvegardés restent inchangés. Cette correction peut modifier FA et ADC et ne remplace pas une estimation positive contrainte.
+
+La carte RGB est définie par
+\[
+(R,G,B)=\mathrm{FA}\,(|v_x|,|v_y|,|v_z|),
+\]
+où \(\mathbf v\) est le vecteur propre principal. Avec l'affine RAS diagonale fournie, rouge, vert et bleu représentent respectivement gauche--droite, antérieur--postérieur et inférieur--supérieur. Cette lecture suppose des gradients cohérents avec les axes image, à contrôler dans le visualiseur.
+
+\figurefichier{rapport/figures_initiales/carte_fa_adc.png}{0.95}{Cartes initiales de FA et d'ADC. Les coupes sagittales et coronales de cette ancienne figure ne tenaient pas compte du rapport des tailles de voxels, les figures révisées corrigent leurs proportions.}{fig:fa-adc}
+\figurefichier{rapport/figures_initiales/carte_rgb.png}{0.95}{Carte RGB initiale. Les directions organisées sont visibles au centre du cerveau, mais des points colorés périphériques témoignent des limites du masque initial.}{fig:rgb}
+
+Sur les cartes disponibles, certaines structures profondes et médianes sont plus claires en FA, ce qui est cohérent avec une diffusion organisée. Les espaces liquidiens apparaissent globalement plus clairs sur l'ADC et moins directionnels. Cela correspond à une diffusion plus libre et moins orientée. Il s'agit d'une lecture qualitative des contrastes, pas d'une segmentation validée des tissus.
+
+La carte RGB présente des zones rouges proches des structures commissurales, des zones bleues dans des faisceaux à dominante supérieure--inférieure et des zones vertes dans les orientations antérieures--postérieures. Ces grandes tendances sont plausibles. Elles ne suffisent cependant pas à nommer chaque faisceau ni à valider le repère des gradients à elles seules.
+
+Le bruit périphérique reste visible. Il est particulièrement problématique pour le seeding : une FA élevée dans un voxel mal ajusté peut être confondue avec un voxel de matière blanche. Une amélioration du masque doit donc précéder l'interprétation du réseau.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lr}
+\toprule
+Mesure initiale & Valeur \\
+\midrule
+Voxels avec tenseur non nul & \(240\,056\) \\
+Voxels avec au moins une valeur propre négative & \(8\,867\), soit 3,69\,\% \\
+FA moyenne sur le support des tenseurs & 0,3192 \\
+FA médiane sur ce support & 0,2582 \\
+ADC moyen sur ce support & \(1{,}180\times10^{-3}\) mm\(^2\)/s \\
+ADC médian sur ce support & \(0{,}980\times10^{-3}\) mm\(^2\)/s \\
+\bottomrule
+\end{tabular}
+\caption{Statistiques calculées par lecture des volumes initiaux sauvegardés. Le support inclut des tissus et des voxels périphériques indésirables, ces valeurs ne sont pas des moyennes spécifiques de matière blanche.}
+\label{tab:dti-initial}
+\end{table}
+
+L'ADC moyen dépasse sa médiane, ce qui peut refléter des valeurs élevées dans le liquide ou des voxels peu fiables. La proportion de tenseurs avec valeur propre négative passe de 3,69\,\% à 2,11\,\% dans les résultats révisés, mais les masques différents limitent cette comparaison.
+
+Les peaks sont sauvegardés dans un volume flottant \((x,y,z,3)\). Ce stockage correspond à une direction par voxel et au type de tableau décrit dans la documentation MI-Brain. Le contrôle demandé doit montrer des segments de direction superposés au b0 ou à la FA, et pas seulement trois volumes scalaires séparés.
+
+\figurefichier{rapport/captures/peaks_mibrain.png}{0.85}{Directions principales affichées dans MI-Brain sur une carte de diffusion en gris. Les petits segments montrent une continuité locale dans plusieurs zones centrales, des directions périphériques isolées restent visibles.}{fig:peaks}
+
+\subsection{Tractographie déterministe}
+
+\subsubsection{Choix des graines}
+
+Nous tirons \(100\,000\) graines avec remise parmi les voxels de FA au moins égale à 0,2. Un décalage uniforme de \(-0{,}5\) à \(0{,}5\) voxel répartit les positions à l'intérieur de chaque voxel. La graine aléatoire est fixée à 42.
+
+Les graines de FA interpolée trop faible ou de direction nulle sont rejetées. Le seuil de FA reste une approximation de la matière blanche, notamment dans les zones de croisement et près d'un masque imparfait.
+
+\subsubsection{Interpolation et cohérence des signes}
+
+La FA et les directions sont interpolées à partir des huit voxels voisins. Avant la moyenne des vecteurs, nous alignons leurs signes par produit scalaire avec une direction de référence, puis normalisons la somme pondérée. Cela évite l'annulation de vecteurs opposés représentant le même axe.
+
+Ce traitement du signe est nécessaire pour éviter des changements artificiels de direction. Il ne résout cependant pas le problème d'un voxel contenant plusieurs populations de fibres : notre tenseur ne fournit toujours qu'un seul axe principal.
+
+\subsubsection{Propagation et critères d'arrêt}
+
+Chaque graine est suivie dans les deux sens. Nous utilisons une étape de type Runge--Kutta d'ordre 2 : nous évaluons la direction au point courant, prédisons un point à mi-pas, puis utilisons la direction interpolée à ce point pour avancer d'un pas complet.
+
+Le pas physique vaut 0,5 mm. Comme les positions sont stockées en coordonnées voxel, le déplacement est divisé composante par composante par la taille des voxels :
+\[
+\Delta\mathbf p=\frac{h\,\mathbf d}{(\Delta_x,\Delta_y,\Delta_z)},
+\qquad h=0{,}5\ \mathrm{mm}.
+\]
+Les vecteurs sont unitaires dans le repère physique associé aux axes image. Pour l'affine diagonale fournie, cette conversion donne un pas physique de la longueur voulue. L'usage de gradients exprimés dans un autre repère demanderait une transformation cohérente des directions.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{ll}
+\toprule
+Réglage & Valeur par défaut \\
+\midrule
+Graines demandées & \(100\,000\) \\
+FA minimale & 0,2 \\
+Angle maximal entre directions successives & \(45^\circ\) \\
+Pas physique & 0,5 mm \\
+Nombre maximal de pas & 300 par sens \\
+Longueur minimale conservée & 20 mm \\
+\bottomrule
+\end{tabular}
+\caption{Réglages du suivi déterministe. Les commandes de reproduction ci-dessous les précisent explicitement, les anciennes sorties ne comportaient pas de journal complet de paramètres.}
+\end{table}
+
+Le suivi s'arrête hors volume, sous le seuil de FA, pour une direction nulle ou un angle excessif. La FA est vérifiée au point courant, au mi-pas et au point d'arrivée, ce qui évite d'ajouter un dernier point sous le seuil.
+
+Le contrôle angulaire revient à comparer un produit scalaire à \(\cos45^\circ\), ce qui évite de calculer un arccosinus pour chaque position. Les trajectoires des deux sens sont réunies en n'insérant la graine qu'une seule fois. Les trajectoires de moins de 20 mm sont éliminées.
+
+La limite de 300 pas de 0,5 mm par sens impose une longueur maximale de 300 mm. Une trajectoire atteignant cette borne peut être tronquée par l'algorithme.
+
+Le suivi est implémenté dans notre code. DIPY sert uniquement à sauvegarder le TRK via \texttt{StatefulTractogram}, avec des points déclarés en coordonnées voxel et la diffusion comme référence.
+
+\subsection{Résultats initiaux du suivi et interprétation}
+
+La lecture du fichier \texttt{tractogramme.trk} existant donne les valeurs suivantes. Les longueurs ont été calculées à partir des points chargés en coordonnées physiques, sans refaire le tracking.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lr}
+\toprule
+Mesure & Valeur initiale \\
+\midrule
+Trajectoires conservées & \(32\,095\) \\
+Longueur minimale & environ 20,0 mm \\
+Longueur médiane & 60,5 mm \\
+Longueur moyenne & 73,15 mm \\
+Longueur maximale & environ 300,0 mm \\
+Trajectoires proches de la borne de 300 mm & 8 \\
+\bottomrule
+\end{tabular}
+\caption{Mesures du tractogramme initial. Les très faibles écarts numériques autour de 20 et 300 mm viennent du stockage et des conversions en virgule flottante.}
+\end{table}
+
+Si l'exécution initiale utilisait bien les \(100\,000\) graines par défaut, les trajectoires conservées représenteraient environ 32,1\,\% de ce nombre. Nous ne considérons pas ce rapport comme un taux de réussite anatomique : il dépend des seuils, du masque, du nombre de graines valides et du filtre de longueur. L'ancienne exécution n'ayant pas enregistré tous ces paramètres, le bilan JSON de la nouvelle exécution documente maintenant ces paramètres dans la section de validation finale.
+
+La moyenne des longueurs est supérieure à la médiane, ce qui est compatible avec une distribution comprenant une partie de trajectoires plus longues. Les huit trajectoires proches de 300 mm doivent être examinées : elles peuvent atteindre la limite algorithmique, voire correspondre à des détours non plausibles. Leur longueur seule ne permet pas de trancher.
+
+Les captures du réseau sont maintenant disponibles. Elles montrent une organisation centrale et une continuité de nombreuses trajectoires, mais aussi des extensions isolées et des boucles périphériques. Nous ne pouvons pas affirmer que tous les grands faisceaux sont correctement reconstruits. Une capture 3D globale complète les mesures de longueur, sans valider individuellement chaque trajectoire.
+
+\figurefichier{resultats_irmd_verifies/longueurs_fibres.png}{0.9}{Distribution des longueurs de la nouvelle exécution. Elle complète le contrôle visuel, sans remplacer l'inspection anatomique du tractogramme.}{fig:longueurs}
+\figurefichier{rapport/captures/tractographie_1.png}{0.95}{Capture MI-Brain du réseau reconstruit avec plans de référence en diffusion. Les trajectoires forment un ensemble organisé, mais certaines boucles et extensions périphériques paraissent suspectes. Les couleurs représentent les orientations, pas les régions fonctionnelles.}{fig:tractographie}
+
+\subsection{Limites de la méthode}
+
+Le modèle tensoriel résume toute la diffusion locale par une seule ellipsoïde. Dans un voxel où des faisceaux se croisent, la direction principale peut correspondre à une direction moyenne plutôt qu'à une des populations réelles. Le suivi peut alors choisir une mauvaise continuation ou s'arrêter si la FA devient trop faible.
+
+Les réglages contrôlent fortement le résultat. Un seuil de FA plus élevé limite le suivi aux zones les plus directionnelles, mais peut interrompre des trajectoires réelles. Un angle plus permissif permet des courbures plus fortes et peut aussi favoriser des détours aberrants. Une longueur minimale plus importante retire des trajectoires courtes, y compris certaines connexions locales. Un pas plus petit échantillonne plus finement le champ interpolé, sans augmenter la résolution de l'acquisition.
+
+Enfin, une trajectoire reconstruite n'est pas un axone observé. Le nombre de trajectoires dépend du nombre de graines et des décisions de l'algorithme, il ne donne pas directement un nombre de fibres biologiques ni une force de connexion. Les cartes FA et ADC apportent une information locale différente de la géométrie des trajectoires. Les deux types de résultats doivent être examinés ensemble.
+
+\FloatBarrier
+\input{rapport/question3.tex}
+
+\section{Résultats consolidés et synthèse}
+
+\subsection{Résultats révisés}
+
+Les figures suivantes présentent les résultats révisés des questions 1 et 2. Elles permettent de comparer les proportions corrigées et l'effet des nouveaux masques aux illustrations initiales. Les limites de l'extraction anatomique et de l'interprétation des régions sont discutées dans le texte.
+
+\figurefichier{resultats_irmf_verifies/pretraitement.png}{0.9}{Contrôle spatial de la version révisée, dans les trois plans. Examiner en particulier la partie antérieure inférieure du masque.}{fig:pretraitement-revise}
+\figurefichier{resultats_irmf_verifies/regions_2d.png}{1}{Synthèse 2D des cinq composantes fonctionnelles retenues dans l'exécution révisée. La région antérieure inférieure est extracérébrale sur la T1 et n'est pas interprétée comme une activation cérébrale.}{fig:regions-revisees}
+\figurefichier{resultats_irmd_verifies/carte_fa_adc.png}{0.9}{FA et ADC après nouvelle exécution, avec proportions physiques des coupes corrigées. Les statistiques initiales ne s'appliquent pas automatiquement à ces nouvelles cartes.}{fig:fa-adc-revisees}
+\figurefichier{resultats_irmd_verifies/carte_rgb.png}{0.95}{Carte RGB de la nouvelle exécution, à comparer à la figure initiale et aux directions affichées dans MI-Brain.}{fig:rgb-revisee}
+
+Les fichiers disponibles lors de la mise à jour du 18 décembre 2026 indiquent que la Q1 a été relancée avec un masque externe. Cinq régions restent présentes. La région 1 passe de 102 à 93 voxels, avec une corrélation moyenne de 0,615 et un maximum de 0,743. Les tailles des régions 2 à 5 restent respectivement de 40, 55, 72 et 34 voxels. La réduction est donc limitée et ne résout pas l'incertitude anatomique du premier foyer. Nous conservons les noms \texttt{Region\_01} à \texttt{Region\_05} pour éviter une attribution non vérifiée.
+
+Pour la diffusion, le masque révisé contient \(159\,928\) voxels et le domaine candidat au seeding \(82\,767\) voxels. Le bilan enregistre \(100\,000\) graines demandées et \(53\,643\) trajectoires conservées, soit 53,6\,\% du nombre de graines. Ce rapport ne mesure pas une précision anatomique. La longueur moyenne vaut 77,21 mm, la médiane 66,50 mm et le maximum 300 mm. La moyenne reste supérieure à la médiane, ce qui traduit une distribution étendue vers les grandes longueurs.
+
+La FA moyenne dans le masque révisé vaut 0,276 et l'ADC moyen \(1{,}229\times10^{-3}\) mm\(^2\)/s. La fraction de tenseurs avec au moins une valeur propre négative est de 2,11\,\%. Ces moyennes ne doivent pas être comparées comme si elles décrivaient exactement les mêmes voxels que les mesures initiales : le masque a changé. Les captures confirment une organisation centrale des orientations, mais montrent aussi des directions isolées et des trajectoires périphériques suspectes. Le résultat reste donc exploratoire.
+
+\subsection{Synthèse}
+
+Les calculs matriciels traitent efficacement l'IRMf et la diffusion. Les résultats présentent des structures plausibles, mais aussi des corrélations hors cerveau et des trajectoires suspectes. Le contrôle anatomique reste donc indispensable malgré les corrections apportées au code.
+
+\appendix
+\input{rapport/captures_complementaires.tex}
+
+\section{Commandes de reproduction}
+
+Toutes les commandes suivantes sont à lancer depuis le dossier \texttt{tp3}. Elles produisent de nouveaux dossiers afin de préserver les résultats initiaux utilisés dans ce rapport.
+
+\subsection{Environnement}
+\begin{lstlisting}
+conda activate IA
+conda install -n IA -c conda-forge numpy scipy nibabel matplotlib dipy
+\end{lstlisting}
+L'installation n'est utile que si les dépendances manquent.
+
+\subsection{IRMf}
+\begin{lstlisting}
+python main.py irmf Data/fmri.nii.gz Data/ideal.txt resultats_irmf_verifies --fwhm 5 --seuil 0.5 --taille-min 20 --nb-regions 5
+python imrf_graphique.py resultats_irmf_verifies
+\end{lstlisting}
+
+Après création d'un masque corrigé sur la grille IRMf :
+\begin{lstlisting}
+python main.py irmf Data/fmri.nii.gz Data/ideal.txt resultats_irmf_verifies --masque masques/masque_irmf.nii.gz --fwhm 5 --seuil 0.5 --taille-min 20 --nb-regions 5
+python imrf_graphique.py resultats_irmf_verifies
+\end{lstlisting}
+L'option \texttt{--noms} permet d'ajouter un nom par région, entre guillemets et dans l'ordre du TSV. Ces noms doivent être choisis après la visualisation des régions finales.
+
+\subsection{IRMd}
+\begin{lstlisting}
+python main.py Data/dmri.nii.gz Data/gradient_directions_b-values.txt --out_dir resultats_irmd_verifies --format_tenseur mrtrix --n_seeds 100000 --seuil_fa 0.2 --angle_max 45 --pas_mm 0.5 --max_etapes 300 --longueur_min 20
+python imrd_graphique.py resultats_irmd_verifies/fa.nii.gz resultats_irmd_verifies/adc.nii.gz resultats_irmd_verifies/rgb.nii.gz --out_dir resultats_irmd_verifies --tenseurs resultats_irmd_verifies/tenseurs.nii.gz --format_tenseur mrtrix --longueurs resultats_irmd_verifies/longueurs.npy
+\end{lstlisting}
+Un masque de diffusion vérifié peut être donné avec \texttt{--masque masques/masque\_irmd.nii.gz}.
+
+\subsection{Visualisations dans les logiciels}
+Pour les tenseurs, avec MRtrix installé et accessible :
+\begin{lstlisting}
+mrview resultats_irmd_verifies/b0.nii.gz -odf.load_tensor resultats_irmd_verifies/tenseurs.nii.gz
+\end{lstlisting}
+L'option de chargement tensoriel est documentée par MRtrix. Régler la taille des glyphes et choisir une coupe de matière blanche avant la capture.
+
+Dans MI-Brain, ouvrir les données de la modalité concernée et enregistrer les captures suivantes dans \texttt{rapport/captures/} :
+\begin{itemize}
+\item \texttt{capture\_irmf3D.png} : moyenne IRMf et régions finales colorées,
+\item \texttt{peaks\_mibrain.png} : directions sur b0 ou FA,
+\item \texttt{tractographie\_1.png} : réseau TRK en vue 3D avec référence b0 ou FA.
+\end{itemize}
+Les autres captures disponibles sont présentées en annexe. Les vues conservent leurs repères d'orientation et leur code couleur est décrit dans les légendes.
+
+\subsection{Fusion des modalités et connexions}
+\begin{lstlisting}
+conda install -n IA -c conda-forge simpleitk
+python main.py fusion Data/t1.nii.gz resultats_irmf_verifies resultats_irmd_verifies resultats_fusion
+python fusion_graphique.py resultats_fusion
+\end{lstlisting}
+L'installation n'est nécessaire que si SimpleITK manque. Ces commandes reproduisent le recalage et le calcul des connexions présentés à la question 3. Le fichier \path{resultats_fusion/connexions.tsv} contient les comptes pour les dix paires de régions. Si une analyse excluant une région est souhaitée, l'option \texttt{--exclure 1} permet de produire un résultat séparé sans écraser l'analyse complète.
+
+\subsection{Compilation du rapport}
+\begin{lstlisting}
+xelatex -interaction=nonstopmode -halt-on-error rapport_questions_1_2.tex
+xelatex -interaction=nonstopmode -halt-on-error rapport_questions_1_2.tex
+\end{lstlisting}
+Deux passes permettent de mettre à jour la table des matières et les références croisées. Le PDF joint a été généré avec ces commandes.
+
+\section{Traçabilité des résultats}
+
+Les figures, tableaux et mesures de la première exécution sont conservés dans le dossier \path{rapport/} pour comparaison.
+
+Les sorties révisées sont conservées dans \path{resultats_irmf_verifies/}, \path{resultats_irmd_verifies/} et \path{resultats_fusion/}. Les résultats initiaux et révisés sont distingués dans le rapport, car les masques et les critères d'arrêt influencent les régions et les trajectoires.
+
+
+\end{document}
